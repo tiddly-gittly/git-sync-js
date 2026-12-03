@@ -51,10 +51,6 @@ describe('initGit', () => {
         syncImmediately: false,
         defaultGitInfo,
       });
-      // nested describe > beforeEach execute first, so after we add upstream, the .git folder is deleted and recreated, we need to manually fetch here
-      await fetchRemote(dir, defaultGitInfo.remote, defaultGitInfo.branch);
-      // basically same as other test suit
-
       // syncImmediately: false, so we don't have a remote yet
       expect(await getSyncState(dir, defaultGitInfo.branch, defaultGitInfo.remote)).toBe<SyncState>('noUpstreamOrBareUpstream');
       await addAnUpstream();

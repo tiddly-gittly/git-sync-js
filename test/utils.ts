@@ -24,7 +24,7 @@ export async function addAnUpstream(repoPath = dir): Promise<void> {
       'git <command> [<revision>...] -- [<file>...]'
     * ```
     */
-  await fetchRemote(repoPath, defaultGitInfo.remote, defaultGitInfo.branch);
+  await fetchRemote(repoPath, defaultGitInfo.remote);
 }
 
 export async function addHTTPRemote(remoteName = defaultGitInfo.remote, remoteUrl = exampleRemoteUrl, directory = dir): Promise<void> {

@@ -1,11 +1,10 @@
 import { exec } from 'dugite';
-import { truncate } from 'lodash';
-import { credentialOff, credentialOn } from './credential';
 import { defaultGitInfo as defaultDefaultGitInfo } from './defaultGitInfo';
 import { GitPullPushError, SyncParameterMissingError } from './errors';
 import { initGitWithBranch } from './init';
 import { getRemoteName } from './inspect';
 import { GitStep, IGitUserInfos, ILogger } from './interface';
+import { configureRemote, remoteAuthentication, withoutRemoteCredentials } from './remote';
 import { toGitStringResult } from './utils';
 
 export async function clone(options: {
@@ -19,16 +18,17 @@ export async function clone(options: {
   /** user info used in the commit message */
   userInfo?: IGitUserInfos;
 }): Promise<void> {
-  const { dir, remoteUrl, userInfo, logger, defaultGitInfo = defaultDefaultGitInfo } = options;
+  const { dir, remoteUrl: inputRemoteUrl, userInfo, logger, defaultGitInfo = defaultDefaultGitInfo } = options;
   const { gitUserName, branch } = userInfo ?? defaultGitInfo;
   const { accessToken } = userInfo ?? {};
 
   if (accessToken === '' || accessToken === undefined) {
     throw new SyncParameterMissingError('accessToken');
   }
-  if (remoteUrl === '' || remoteUrl === undefined) {
+  if (inputRemoteUrl === '' || inputRemoteUrl === undefined) {
     throw new SyncParameterMissingError('remoteUrl');
   }
+  const remoteUrl = withoutRemoteCredentials(inputRemoteUrl);
 
   const logProgress = (step: GitStep): unknown =>
     logger?.info(step, {
@@ -47,31 +47,17 @@ export async function clone(options: {
 
   logProgress(GitStep.PrepareCloneOnlineWiki);
 
-  logDebug(
-    JSON.stringify({
-      remoteUrl,
-      gitUserName,
-      accessToken: truncate(accessToken, {
-        length: 24,
-      }),
-    }),
-    GitStep.PrepareCloneOnlineWiki,
-  );
   logDebug(`Running git init for clone in dir ${dir}`, GitStep.PrepareCloneOnlineWiki);
   await initGitWithBranch(dir, branch, { initialCommit: false });
   const remoteName = await getRemoteName(dir, branch);
   logDebug(`Successfully Running git init for clone in dir ${dir}`, GitStep.PrepareCloneOnlineWiki);
   logProgress(GitStep.StartConfiguringGithubRemoteRepository);
-  await credentialOn(dir, remoteUrl, gitUserName, accessToken, remoteName);
-  try {
-    logProgress(GitStep.StartFetchingFromGithubRemote);
-    const { stderr: pullStdError, exitCode } = toGitStringResult(await exec(['pull', remoteName, `${branch}:${branch}`], dir));
-    if (exitCode === 0) {
-      logProgress(GitStep.SynchronizationFinish);
-    } else {
-      throw new GitPullPushError(options, pullStdError);
-    }
-  } finally {
-    await credentialOff(dir, remoteName, remoteUrl);
+  await configureRemote(dir, remoteName, remoteUrl);
+  logProgress(GitStep.StartFetchingFromGithubRemote);
+  const authentication = remoteAuthentication(remoteUrl, gitUserName, accessToken);
+  const { stderr, exitCode } = toGitStringResult(await exec(['pull', remoteName, `${branch}:${branch}`], dir, authentication));
+  if (exitCode !== 0) {
+    throw new GitPullPushError({ dir, branch, remote: remoteName, remoteUrl }, stderr);
   }
+  logProgress(GitStep.SynchronizationFinish);
 }

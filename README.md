@@ -37,6 +37,8 @@ See [api docs](./docs/api/) for full list of them.
 
 You can see [TidGi-Desktop's usage](https://github.com/tiddly-gittly/TidGi-Desktop/blob/9e73bbf96deb5a4c085bbf9c56dc38e62efdd550/src/services/git/gitWorker.ts) for full example.
 
+For GitHub HTTPS, pass `userInfo.accessToken` to `clone`, `commitAndSync`, or `forcePull`. These operations pass authentication to Git for each request and store the remote URL without credentials. Use these operations in place of the legacy `credentialOn` and `credentialOff` helpers.
+
 ### initGit
 
 [initGit()](./docs/api/modules/initGit.md) Initialize a new `.git` on a folder. If set `syncImmediately` to `true`, it will push local git to remote immediately after init, you should provide `userInfo.accessToken` and `remoteUrl`, otherwise they are optional.
