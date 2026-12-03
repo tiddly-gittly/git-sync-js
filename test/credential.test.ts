@@ -1,8 +1,20 @@
+import { exec } from 'dugite';
 import { credentialOff, credentialOn, getGitHubUrlWithCredential, getRemoteUrl } from '../src';
 import { defaultGitInfo } from '../src/defaultGitInfo';
+import { remoteAuthentication } from '../src/remote';
 import { getGitUrlWithGitSuffix, getGitUrlWithOutGitSuffix } from '../src/utils';
 import { creatorGitInfo, dir, exampleRemoteUrl, exampleToken } from './constants';
 import { addHTTPRemote } from './utils';
+
+test('Git reads the Authorization header for a single HTTPS repository and process', async () => {
+  const options = remoteAuthentication(exampleRemoteUrl, defaultGitInfo.gitUserName, exampleToken);
+  const config = (url: string, withAuthentication = true) => exec(['config', '--get-urlmatch', 'http.extraHeader', url], dir, withAuthentication ? options : undefined);
+  const expected = Buffer.from(`${defaultGitInfo.gitUserName}:${exampleToken}`).toString('base64');
+  expect((await config(`${exampleRemoteUrl}/info/refs`)).stdout.toString().trim()).toBe(`Authorization: Basic ${expected}`);
+  expect((await config(`${exampleRemoteUrl}-other`)).exitCode).toBe(1);
+  expect((await config(exampleRemoteUrl.replace('github.com', 'example.com'))).exitCode).toBe(1);
+  expect((await config(exampleRemoteUrl, false)).exitCode).toBe(1);
+});
 
 describe('credential', () => {
   beforeEach(async () => {

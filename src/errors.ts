@@ -2,7 +2,6 @@
  * Custom errors, for user to catch and `instanceof`. So you can show your custom translated message for each error type.
  * `Object.setPrototypeOf(this, AssumeSyncError.prototype);` to fix https://github.com/Microsoft/TypeScript/wiki/Breaking-Changes#extending-built-ins-like-error-array-and-map-may-no-longer-work
  */
-import { truncate } from 'lodash';
 import { SyncState } from './inspect';
 import { IGitUserInfos, IGitUserInfosWithoutToken } from './interface';
 
@@ -44,17 +43,8 @@ export class GitPullPushError extends Error {
     super(extraMessages);
     Object.setPrototypeOf(this, GitPullPushError.prototype);
     this.name = 'GitPullPushError';
-    this.message = `E-3 failed to config git to successfully pull from or push to remote with configuration ${
-      JSON.stringify({
-        ...configuration,
-        userInfo: {
-          ...configuration.userInfo,
-          accessToken: truncate((configuration?.userInfo as IGitUserInfos)?.accessToken, {
-            length: 24,
-          }),
-        },
-      })
-    }.\nerrorMessages: ${extraMessages}`;
+    const { dir, branch, remote, remoteUrl } = configuration;
+    this.message = `E-3 Git remote operation failed: ${JSON.stringify({ dir, branch, remote, remoteUrl })}.\n${extraMessages}`;
   }
 }
 

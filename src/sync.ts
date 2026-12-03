@@ -1,4 +1,4 @@
-import { exec, type IGitStringResult } from 'dugite';
+import { exec, type IGitExecutionOptions, type IGitStringResult } from 'dugite';
 
 import { CantSyncInSpecialGitStateAutoFixFailed, GitPullPushError, SyncScriptIsInDeadLoopError } from './errors';
 import { getGitRepositoryState } from './inspect';
@@ -117,6 +117,7 @@ export async function pushUpstream(
   remoteName: string,
   userInfo?: IGitUserInfos | IGitUserInfosWithoutToken,
   logger?: ILogger,
+  authentication?: IGitExecutionOptions,
 ): Promise<IGitStringResult> {
   const logProgress = (step: GitStep): unknown =>
     logger?.info(step, {
@@ -127,11 +128,11 @@ export async function pushUpstream(
   /** when push to remote, we need to specify the local branch name and remote branch name */
   const branchMapping = `${branch}:${branch}`;
   logProgress(GitStep.GitPush);
-  const pushResult = toGitStringResult(await exec(['push', remoteName, branchMapping], dir));
-  logProgress(GitStep.GitPushComplete);
+  const pushResult = toGitStringResult(await exec(['push', remoteName, branchMapping], dir, authentication));
   if (pushResult.exitCode !== 0) {
     throw new GitPullPushError({ dir, branch, remote: remoteName, userInfo }, pushResult.stdout + pushResult.stderr);
   }
+  logProgress(GitStep.GitPushComplete);
   return pushResult;
 }
 
@@ -213,7 +214,7 @@ export async function continueRebase(dir: string, username: string, email: strin
  * Simply calling git fetch.
  * @param branch if not provided, will fetch all branches
  */
-export async function fetchRemote(dir: string, remoteName: string, branch?: string, logger?: ILogger) {
+export async function fetchRemote(dir: string, remoteName: string, branch?: string, logger?: ILogger, authentication?: IGitExecutionOptions) {
   const logDebug = (message: string): unknown =>
     logger?.debug(message, {
       functionName: 'fetchRemote',
@@ -223,10 +224,10 @@ export async function fetchRemote(dir: string, remoteName: string, branch?: stri
 
   logDebug(`Fetching from ${remoteName}${branch ? ` branch ${branch}` : ' all branches'}`);
 
-  if (branch === undefined) {
-    await exec(['fetch', remoteName], dir);
-  } else {
-    await exec(['fetch', remoteName, branch], dir);
+  const args = branch === undefined ? ['fetch', remoteName] : ['fetch', remoteName, branch];
+  const { exitCode, stderr } = toGitStringResult(await exec(args, dir, authentication));
+  if (exitCode !== 0) {
+    throw new GitPullPushError({ dir, remote: remoteName, branch }, stderr);
   }
 
   logDebug(`Fetch completed from ${remoteName}`);

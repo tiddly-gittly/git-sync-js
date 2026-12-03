@@ -1,9 +1,9 @@
 import { exec } from 'dugite';
-import { credentialOff, credentialOn } from './credential';
 import { defaultGitInfo as defaultDefaultGitInfo } from './defaultGitInfo';
-import { CantSyncGitNotInitializedError, GitPullPushError, SyncParameterMissingError } from './errors';
+import { CantSyncGitNotInitializedError, SyncParameterMissingError } from './errors';
 import { assumeSync, getDefaultBranchName, getGitRepositoryState, getRemoteName, getSyncState, haveLocalChanges, removeGitLockFiles } from './inspect';
 import { GitStep, IGitUserInfos, ILogger } from './interface';
+import { configureRemote, remoteAuthentication, withoutRemoteCredentials } from './remote';
 import { commitFiles, continueRebase, fetchRemote, mergeUpstream, pushUpstream } from './sync';
 import { toGitStringResult } from './utils';
 
@@ -33,7 +33,7 @@ export interface ICommitAndSyncOptions {
 export async function commitAndSync(options: ICommitAndSyncOptions): Promise<void> {
   const {
     dir,
-    remoteUrl,
+    remoteUrl: inputRemoteUrl,
     commitMessage = 'Updated with Git-Sync',
     userInfo,
     logger,
@@ -41,6 +41,7 @@ export async function commitAndSync(options: ICommitAndSyncOptions): Promise<voi
     filesToIgnore,
     commitOnly,
   } = options;
+  const remoteUrl = inputRemoteUrl === undefined ? undefined : withoutRemoteCredentials(inputRemoteUrl);
   const { gitUserName, email, branch } = userInfo ?? defaultGitInfo;
   const { accessToken } = userInfo ?? {};
 
@@ -108,92 +109,59 @@ export async function commitAndSync(options: ICommitAndSyncOptions): Promise<voi
   if (remoteUrl === '' || remoteUrl === undefined) {
     throw new SyncParameterMissingError('remoteUrl');
   }
-  await credentialOn(dir, remoteUrl, gitUserName, accessToken, remoteName);
+  await configureRemote(dir, remoteName, remoteUrl);
+  const authentication = remoteAuthentication(remoteUrl, gitUserName, accessToken);
   logProgress(GitStep.FetchingData);
-  try {
-    await fetchRemote(dir, remoteName, defaultBranchName, logger);
-    let exitCode = 0;
-    let stderr: string | undefined;
-    const syncStateAfterCommit = await getSyncState(dir, defaultBranchName, remoteName, logger);
-    switch (syncStateAfterCommit) {
-      case 'equal': {
-        logProgress(GitStep.NoNeedToSync);
-        return;
-      }
-      case 'noUpstreamOrBareUpstream': {
-        logProgress(GitStep.NoUpstreamCantPush);
-        // try push, if success, means it is bare, otherwise, it is no upstream
-        try {
-          await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger);
-          break;
-        } catch (error) {
-          logWarn(
-            `${JSON.stringify({ dir, remoteUrl, userInfo })}, remoteUrl may be not valid, noUpstreamOrBareUpstream after credentialOn`,
-            GitStep.NoUpstreamCantPush,
-          );
-          throw error;
-        }
-      }
-      case 'ahead': {
-        logProgress(GitStep.LocalAheadStartUpload);
-        await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger);
-        break;
-      }
-      case 'behind': {
-        logProgress(GitStep.LocalStateBehindSync);
-        await mergeUpstream(dir, defaultBranchName, remoteName, userInfo, logger);
-        break;
-      }
-      case 'diverged': {
-        logProgress(GitStep.LocalStateDivergeRebase);
-        const rebaseResult = toGitStringResult(await exec(['rebase', `${remoteName}/${defaultBranchName}`], dir));
-        exitCode = rebaseResult.exitCode;
-        stderr = rebaseResult.stderr;
-        logProgress(GitStep.RebaseResultChecking);
-        if (exitCode !== 0) {
-          logWarn(`exitCode: ${exitCode}, stderr of git rebase: ${stderr}`, GitStep.RebaseResultChecking);
-        }
-        if (
-          exitCode === 0 &&
-          (await getGitRepositoryState(dir, logger)).length === 0 &&
-          (await getSyncState(dir, defaultBranchName, remoteName, logger)) === 'ahead'
-        ) {
-          logProgress(GitStep.RebaseSucceed);
-        } else {
-          await continueRebase(dir, gitUserName, email ?? defaultGitInfo.email, logger);
-          logProgress(GitStep.RebaseConflictNeedsResolve);
-          // Reset exitCode after successful continueRebase so the post-switch check
-          // does not incorrectly throw GitPullPushError.
-          exitCode = 0;
-        }
-        await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger);
-        break;
-      }
-      default: {
-        logProgress(GitStep.SyncFailedAlgorithmWrong);
-      }
+  // An empty upstream has no branch to request until the first push.
+  await fetchRemote(dir, remoteName, undefined, logger, authentication);
+  const syncStateAfterCommit = await getSyncState(dir, defaultBranchName, remoteName, logger);
+  switch (syncStateAfterCommit) {
+    case 'equal': {
+      logProgress(GitStep.NoNeedToSync);
+      return;
     }
-
-    if (exitCode === 0) {
-      logProgress(GitStep.PerformLastCheckBeforeSynchronizationFinish);
-      await assumeSync(dir, defaultBranchName, remoteName, logger);
-      logProgress(GitStep.SynchronizationFinish);
-    } else {
-      switch (exitCode) {
-        // "message":"exitCode: 128, stderr of git push: fatal: unable to access 'https://github.com/tiddly-gittly/TiddlyWiki-Chinese-Tutorial.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443 \n"
-        case 128: {
-          throw new GitPullPushError(options, stderr ?? '');
-        }
-        // TODO: handle auth expire and throw here
-        default: {
-          throw new GitPullPushError(options, stderr ?? '');
-        }
-      }
+    case 'noUpstreamOrBareUpstream': {
+      logProgress(GitStep.NoUpstreamCantPush);
+      await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger, authentication);
+      break;
     }
-  } finally {
-    // always restore original remoteUrl without token
-    await credentialOff(dir, remoteName, remoteUrl);
+    case 'ahead': {
+      logProgress(GitStep.LocalAheadStartUpload);
+      await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger, authentication);
+      break;
+    }
+    case 'behind': {
+      logProgress(GitStep.LocalStateBehindSync);
+      await mergeUpstream(dir, defaultBranchName, remoteName, userInfo, logger);
+      break;
+    }
+    case 'diverged': {
+      logProgress(GitStep.LocalStateDivergeRebase);
+      const { exitCode, stderr } = toGitStringResult(await exec(['rebase', `${remoteName}/${defaultBranchName}`], dir));
+      logProgress(GitStep.RebaseResultChecking);
+      if (exitCode !== 0) {
+        logWarn(`exitCode: ${exitCode}, stderr of git rebase: ${stderr}`, GitStep.RebaseResultChecking);
+      }
+      if (
+        exitCode === 0 &&
+        (await getGitRepositoryState(dir, logger)).length === 0 &&
+        (await getSyncState(dir, defaultBranchName, remoteName, logger)) === 'ahead'
+      ) {
+        logProgress(GitStep.RebaseSucceed);
+      } else {
+        await continueRebase(dir, gitUserName, email ?? defaultGitInfo.email, logger);
+        logProgress(GitStep.RebaseConflictNeedsResolve);
+      }
+      await pushUpstream(dir, defaultBranchName, remoteName, userInfo, logger, authentication);
+      break;
+    }
+    default: {
+      logProgress(GitStep.SyncFailedAlgorithmWrong);
+    }
   }
+  logProgress(GitStep.PerformLastCheckBeforeSynchronizationFinish);
+  await assumeSync(dir, defaultBranchName, remoteName, logger);
+  logProgress(GitStep.SynchronizationFinish);
 }
 
 /**

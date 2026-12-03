@@ -1,10 +1,14 @@
 import { exec } from 'dugite';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { commitAndSync, ICommitAndSyncOptions } from '../src/commitAndSync';
 import { defaultGitInfo } from '../src/defaultGitInfo';
-import { getRemoteUrl, getSyncState, SyncState } from '../src/inspect';
+import { GitPullPushError } from '../src/errors';
+import { getSyncState, SyncState } from '../src/inspect';
 import { toGitStringResult } from '../src/utils';
-import { creatorGitInfo, dir, exampleToken, upstreamDir } from './constants';
-import { addSomeFiles } from './utils';
+import { dir, exampleRemoteUrl, exampleToken, gitDirectory, upstreamDir } from './constants';
+import { addAnUpstream, addSomeFiles } from './utils';
 
 describe('commitAndSync', () => {
   const getCommitAndSyncOptions = (): ICommitAndSyncOptions => ({
@@ -13,31 +17,31 @@ describe('commitAndSync', () => {
     userInfo: { ...defaultGitInfo, accessToken: exampleToken },
   });
 
-  test('equal to upstream that been commitAndSync to', async () => {
+  test('syncs to an existing remote without writing the Git config', async () => {
+    await addAnUpstream();
+    const config = join(gitDirectory, 'config');
+    const before = await readFile(config);
+    const { mtimeMs } = await stat(config);
     expect(await getSyncState(dir, defaultGitInfo.branch, defaultGitInfo.remote)).toBe<SyncState>('noUpstreamOrBareUpstream');
     await addSomeFiles();
     await commitAndSync(getCommitAndSyncOptions());
     expect(await getSyncState(dir, defaultGitInfo.branch, defaultGitInfo.remote)).toBe<SyncState>('equal');
+    expect(await readFile(config)).toEqual(before);
+    expect((await stat(config)).mtimeMs).toBe(mtimeMs);
   });
-  test('restore Github credential after failed', async () => {
-    // can't push to github during test, so we use a fake token and only test failed situation
-    const creatorRepoUrl = `https://github.com/${creatorGitInfo.gitUserName}/wiki`;
-    expect(await getSyncState(dir, defaultGitInfo.branch, defaultGitInfo.remote)).toBe<SyncState>('noUpstreamOrBareUpstream');
-    await addSomeFiles();
-    const options = {
-      dir,
-      remoteUrl: creatorRepoUrl,
-      userInfo: { ...creatorGitInfo, branch: 'main' },
-    };
-    await expect(async () => {
-      await commitAndSync(options);
-    }).rejects.toThrow(
-      expect.objectContaining({
-        message: expect.stringContaining('remote: Invalid username or token. Password authentication is not supported for Git operations.'),
-      }),
-    );
-    const restoredRemoteUrl = await getRemoteUrl(dir, defaultGitInfo.remote);
-    expect(restoredRemoteUrl).toBe(creatorRepoUrl);
+  test('reports a failed fetch with an unchanged config even when the cached branch is equal', async () => {
+    await commitAndSync(getCommitAndSyncOptions());
+    const missingRepo = pathToFileURL(join(dir, 'missing-remote')).href;
+    await exec(['remote', 'set-url', defaultGitInfo.remote, exampleRemoteUrl], dir);
+    await exec(['config', `url.${missingRepo}.insteadOf`, exampleRemoteUrl], dir);
+    const config = join(gitDirectory, 'config');
+    const before = await readFile(config);
+    const { mtimeMs } = await stat(config);
+
+    expect(await getSyncState(dir, defaultGitInfo.branch, defaultGitInfo.remote)).toBe<SyncState>('equal');
+    await expect(commitAndSync({ ...getCommitAndSyncOptions(), remoteUrl: exampleRemoteUrl })).rejects.toThrow(GitPullPushError);
+    expect(await readFile(config)).toEqual(before);
+    expect((await stat(config)).mtimeMs).toBe(mtimeMs);
   });
 
   test('sets committer identity correctly', async () => {

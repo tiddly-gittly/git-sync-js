@@ -1,10 +1,10 @@
 import { exec } from 'dugite';
 import { syncPreflightCheck } from './commitAndSync';
-import { credentialOff, credentialOn } from './credential';
 import { defaultGitInfo as defaultDefaultGitInfo } from './defaultGitInfo';
 import { CantForcePullError, SyncParameterMissingError } from './errors';
 import { getDefaultBranchName, getRemoteName, getSyncState } from './inspect';
 import { GitStep, IGitUserInfos, ILogger } from './interface';
+import { configureRemote, remoteAuthentication, withoutRemoteCredentials } from './remote';
 import { fetchRemote } from './sync';
 import { toGitStringResult } from './utils';
 
@@ -29,18 +29,19 @@ export interface IForcePullOptions {
  * This is usually used in readonly blog, that will fetch content from a remote repo. And you can push content to the remote repo, let the blog update.
  */
 export async function forcePull(options: IForcePullOptions) {
-  const { dir, logger, defaultGitInfo = defaultDefaultGitInfo, userInfo, remoteUrl } = options;
+  const { dir, logger, defaultGitInfo = defaultDefaultGitInfo, userInfo, remoteUrl: inputRemoteUrl } = options;
   const { gitUserName, branch } = userInfo ?? defaultGitInfo;
   const { accessToken } = userInfo ?? {};
   const defaultBranchName = (await getDefaultBranchName(dir)) ?? branch;
-  const remoteName = await getRemoteName(dir, branch);
+  const remoteName = await getRemoteName(dir, defaultBranchName);
 
   if (accessToken === '' || accessToken === undefined) {
     throw new SyncParameterMissingError('accessToken');
   }
-  if (remoteUrl === '' || remoteUrl === undefined) {
+  if (inputRemoteUrl === '' || inputRemoteUrl === undefined) {
     throw new SyncParameterMissingError('remoteUrl');
   }
+  const remoteUrl = withoutRemoteCredentials(inputRemoteUrl);
 
   const logProgress = (step: GitStep): unknown =>
     logger?.info(step, {
@@ -71,11 +72,11 @@ export async function forcePull(options: IForcePullOptions) {
     userInfo,
   });
   logProgress(GitStep.StartConfiguringGithubRemoteRepository);
-  await credentialOn(dir, remoteUrl, gitUserName, accessToken, remoteName);
   try {
+    await configureRemote(dir, remoteName, remoteUrl);
     logProgress(GitStep.StartFetchingFromGithubRemote);
     logDebug(`Fetching from remote ${remoteName} branch ${defaultBranchName}`, GitStep.StartFetchingFromGithubRemote);
-    await fetchRemote(dir, remoteName, defaultBranchName, logger);
+    await fetchRemote(dir, remoteName, defaultBranchName, logger, remoteAuthentication(remoteUrl, gitUserName, accessToken));
     const syncState = await getSyncState(dir, defaultBranchName, remoteName, logger);
     logDebug(`syncState in dir ${dir} is ${syncState}`, GitStep.StartFetchingFromGithubRemote);
     if (syncState === 'equal') {
@@ -92,8 +93,6 @@ export async function forcePull(options: IForcePullOptions) {
     } else {
       throw new CantForcePullError(`${(error as Error).message} ${(error as Error).stack ?? ''}`);
     }
-  } finally {
-    await credentialOff(dir, remoteName, remoteUrl);
   }
 }
 

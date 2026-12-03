@@ -1,4 +1,3 @@
-import { truncate } from 'lodash';
 import { commitAndSync } from './commitAndSync';
 import { defaultGitInfo as defaultDefaultGitInfo } from './defaultGitInfo';
 import { SyncParameterMissingError } from './errors';
@@ -60,14 +59,6 @@ export async function initGit(options: IInitGitOptions): Promise<void> {
   if (remoteUrl === undefined || remoteUrl.length === 0) {
     throw new SyncParameterMissingError('remoteUrl');
   }
-  logDebug(
-    `Calling commitAndSync() from initGit() Using gitUrl ${remoteUrl} with gitUserName ${gitUserName} and accessToken ${
-      truncate(userInfo?.accessToken, {
-        length: 24,
-      })
-    }`,
-    GitStep.StartConfiguringGithubRemoteRepository,
-  );
   logProgress(GitStep.StartConfiguringGithubRemoteRepository);
   await commitAndSync(options);
 }
